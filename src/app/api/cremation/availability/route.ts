@@ -1,0 +1,379 @@
+import { NextRequest, NextResponse } from 'next/server';
+import { query, withTransaction } from '@/lib/db';
+import { verifySecureAuth } from '@/lib/secureAuth';
+import { triggerAvailabilityChange } from '@/utils/calendarRefreshUtils';
+
+export async function GET(request: NextRequest) {
+  try {
+    const url = new URL(request.url);
+    const providerIdParam = url.searchParams.get('providerId') || url.searchParams.get('provider');
+    const month = url.searchParams.get('month'); // Format: YYYY-MM
+    const startDateParam = url.searchParams.get('startDate'); // Format: YYYY-MM-DD
+    const endDateParam = url.searchParams.get('endDate'); // Format: YYYY-MM-DD
+
+    if (!providerIdParam) {
+      return NextResponse.json({ error: 'Provider ID is required' }, { status: 400 });
+    }
+
+    const providerId = parseInt(providerIdParam, 10);
+    if (isNaN(providerId) || providerId <= 0) {
+      return NextResponse.json({ error: 'Invalid Provider ID' }, { status: 400 });
+    }
+
+    // Require normalized tables
+
+    let startDate, endDate;
+
+    // Use explicit date range if provided
+    if (startDateParam && endDateParam) {
+      startDate = new Date(startDateParam);
+      endDate = new Date(endDateParam);
+
+      // Validate dates
+      if (isNaN(startDate.getTime()) || isNaN(endDate.getTime())) {
+        return NextResponse.json({ error: 'Invalid date format' }, { status: 400 });
+      }
+    }
+    // Otherwise fall back to month calculation
+    else if (month) {
+      const [year, monthNumber] = month.split('-').map(Number);
+      startDate = new Date(year, monthNumber - 1, 1);
+      endDate = new Date(year, monthNumber, 0);
+    } else {
+      startDate = new Date();
+      endDate = new Date();
+      endDate.setDate(endDate.getDate() + 30);
+    }
+
+    // Helper function to format date consistently
+    const formatDateToString = (date: Date): string => {
+      const year = date.getFullYear();
+      const month = String(date.getMonth() + 1).padStart(2, '0');
+      const day = String(date.getDate()).padStart(2, '0');
+      return `${year}-${month}-${day}`;
+    };
+
+    // Date range is used for generating the month view; data comes from normalized tables if present
+
+
+    // First, get all dates in the month range
+    const allDatesInMonth: { date: string; isAvailable: boolean; timeSlots: any[] }[] = [];
+
+    // Generate all dates in the month
+    let currentDate = new Date(startDate);
+    while (currentDate <= endDate) {
+      // Use consistent date formatting to avoid timezone issues
+      const formattedDate = formatDateToString(currentDate);
+
+      allDatesInMonth.push({
+        date: formattedDate,
+        isAvailable: false, // Default to false, will update with DB data
+        timeSlots: []
+      });
+      currentDate.setDate(currentDate.getDate() + 1);
+    }
+
+
+    try {
+      // Detect normalized tables
+      const tables = await query(
+        `SELECT TABLE_NAME FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN ('provider_availability','availability_time_slots')`
+      ) as any[];
+      const hasDays = tables.some((t: any) => t.TABLE_NAME.toLowerCase() === 'provider_availability');
+      const hasSlots = tables.some((t: any) => t.TABLE_NAME.toLowerCase() === 'availability_time_slots');
+
+      if (hasDays && hasSlots) {
+        // Load from normalized tables
+        const daysRows = await query(
+          `SELECT DATE_FORMAT(availability_date, '%Y-%m-%d') AS d, is_available AS ia
+           FROM provider_availability
+           WHERE provider_id = ? AND availability_date BETWEEN ? AND ?`,
+          [providerId, formatDateToString(startDate), formatDateToString(endDate)]
+        ) as any[];
+
+        // Check if optional columns exist to avoid ER_BAD_FIELD_ERROR on fresh schemas
+        const slotColumnsRows = await query(
+          `SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS
+           WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'availability_time_slots'
+           AND COLUMN_NAME IN ('is_booked','booking_id')`
+        ) as Array<{ COLUMN_NAME: string }>;
+        const slotCols = new Set((slotColumnsRows || []).map(r => r.COLUMN_NAME.toLowerCase()));
+        const selectIsBooked = slotCols.has('is_booked') ? 'COALESCE(is_booked, 0) AS is_booked' : '0 AS is_booked';
+        const selectBookingId = slotCols.has('booking_id') ? 'booking_id' : 'NULL AS booking_id';
+
+        const slotsRows = await query(
+          `SELECT DATE_FORMAT(availability_date, '%Y-%m-%d') AS d,
+                  TIME_FORMAT(start_time,'%H:%i') AS start,
+                  TIME_FORMAT(end_time,'%H:%i')   AS end,
+                  ${selectIsBooked},
+                  ${selectBookingId}
+           FROM availability_time_slots
+           WHERE provider_id = ? AND availability_date BETWEEN ? AND ?
+           ORDER BY start_time`,
+          [providerId, formatDateToString(startDate), formatDateToString(endDate)]
+        ) as any[];
+
+        const dateToAvail = new Map<string, boolean>();
+        for (const r of daysRows) {
+          if (r.d) dateToAvail.set(r.d, Boolean(r.ia));
+        }
+        const dateToSlots = new Map<string, {start: string; end: string; is_booked: boolean; booking_id?: number}[]>();
+        for (const r of slotsRows) {
+          const key = r.d;
+          if (!dateToSlots.has(key)) dateToSlots.set(key, []);
+          dateToSlots.get(key)!.push({ 
+            start: r.start, 
+            end: r.end,
+            is_booked: Boolean(r.is_booked),
+            booking_id: r.booking_id
+          });
+        }
+
+        for (const dateObj of allDatesInMonth) {
+          if (dateToAvail.has(dateObj.date)) {
+            dateObj.isAvailable = dateToAvail.get(dateObj.date) === true;
+          }
+          const slots = dateToSlots.get(dateObj.date) || [];
+          if (slots.length > 0) {
+            dateObj.timeSlots = slots.map((s, idx) => ({ 
+              id: `${dateObj.date}-${idx}`, 
+              start: s.start, 
+              end: s.end, 
+              availableServices: [],
+              isBooked: s.is_booked,
+              bookingId: s.booking_id
+            }));
+            dateObj.isAvailable = true;
+          }
+        }
+
+        const response = NextResponse.json({ availability: allDatesInMonth });
+        // Add cache busting headers
+        response.headers.set('Cache-Control', 'no-cache, no-store, must-revalidate');
+        response.headers.set('Pragma', 'no-cache');
+        response.headers.set('Expires', '0');
+        response.headers.set('Last-Modified', new Date().toUTCString());
+        return response;
+      }
+      // If normalized tables are missing, signal configuration issue
+      const errorResponse = NextResponse.json({ error: 'Availability tables not configured (provider_availability, availability_time_slots).' }, { status: 503 });
+      // Add cache busting headers to error response too
+      errorResponse.headers.set('Cache-Control', 'no-cache, no-store, must-revalidate');
+      errorResponse.headers.set('Pragma', 'no-cache');
+      errorResponse.headers.set('Expires', '0');
+      return errorResponse;
+
+    } catch (dbError) {
+      const errorResponse = NextResponse.json({
+        error: 'Database error while fetching availability data',
+        details: dbError instanceof Error ? dbError.message : String(dbError)
+      }, { status: 500 });
+      // Add cache busting headers to error response
+      errorResponse.headers.set('Cache-Control', 'no-cache, no-store, must-revalidate');
+      errorResponse.headers.set('Pragma', 'no-cache');
+      errorResponse.headers.set('Expires', '0');
+      return errorResponse;
+    }
+
+  } catch (error) {
+    const errorResponse = NextResponse.json({
+      availability: [],
+      error: 'Failed to fetch availability data',
+      details: error instanceof Error ? error.message : String(error)
+    }, { status: 500 });
+    // Add cache busting headers to error response
+    errorResponse.headers.set('Cache-Control', 'no-cache, no-store, must-revalidate');
+    errorResponse.headers.set('Pragma', 'no-cache');
+    errorResponse.headers.set('Expires', '0');
+    return errorResponse;
+  }
+}
+
+export async function POST(request: NextRequest) {
+  try {
+    const user = await verifySecureAuth(request);
+    if (!user || user.accountType !== 'business') {
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    }
+
+    const body = await request.json();
+    const { providerId: providerIdParam, availability } = body;
+
+    if (!providerIdParam || !availability) {
+      return NextResponse.json({ error: 'Provider ID and availability data are required' }, { status: 400 });
+    }
+
+    const providerId = parseInt(providerIdParam, 10);
+    if (isNaN(providerId) || providerId <= 0) {
+      return NextResponse.json({ error: 'Invalid Provider ID' }, { status: 400 });
+    }
+
+    // Authorization: ensure the authenticated business owns this providerId
+    const ownershipCheck = await query(
+      'SELECT provider_id FROM service_providers WHERE provider_id = ? AND user_id = ?',
+      [providerId, user.userId]
+    ) as any[];
+    if (!ownershipCheck || ownershipCheck.length === 0) {
+      return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+    }
+
+    const { date, isAvailable, timeSlots } = availability;
+
+    if (!date || typeof isAvailable !== 'boolean' || !Array.isArray(timeSlots)) {
+      return NextResponse.json({ error: 'Invalid availability data structure' }, { status: 400 });
+    }
+
+    // Validate and normalize the date format to prevent timezone issues
+    let normalizedDate;
+    try {
+      // Parse the date string into a Date object
+      const dateObj = new Date(date);
+
+      // Check if the date is valid
+      if (isNaN(dateObj.getTime())) {
+        throw new Error('Invalid date');
+      }
+
+      // Format the date as YYYY-MM-DD to ensure consistency
+      const year = dateObj.getFullYear();
+      const month = String(dateObj.getMonth() + 1).padStart(2, '0');
+      const day = String(dateObj.getDate()).padStart(2, '0');
+      normalizedDate = `${year}-${month}-${day}`;
+
+      // Log the original and normalized dates for debugging
+    } catch {
+      return NextResponse.json({
+        error: 'Invalid date format',
+        details: 'The provided date could not be parsed correctly'
+      }, { status: 400 });
+    }
+
+    // Prefer normalized tables if present; fallback to JSON columns
+
+    // Validate time slots: format, order, and overlap
+    const timeRegex = /^([0-1]?[0-9]|2[0-3]):[0-5][0-9]$/;
+    for (const slot of timeSlots) {
+      if (!slot || typeof slot.start !== 'string' || typeof slot.end !== 'string') {
+        return NextResponse.json({ error: 'Invalid time slot' }, { status: 400 });
+      }
+      if (!timeRegex.test(slot.start) || !timeRegex.test(slot.end)) {
+        return NextResponse.json({ error: 'Invalid time format. Use HH:MM' }, { status: 400 });
+      }
+      if (slot.start >= slot.end) {
+        return NextResponse.json({ error: 'Start time must be before end time' }, { status: 400 });
+      }
+    }
+
+    // Sort and check overlap
+    const sortedSlots = [...timeSlots].sort((a,b) => a.start.localeCompare(b.start));
+    for (let i = 1; i < sortedSlots.length; i++) {
+      if (sortedSlots[i].start < sortedSlots[i-1].end) {
+        return NextResponse.json({ error: 'Overlapping time slots are not allowed' }, { status: 400 });
+      }
+    }
+
+    // Disallow past dates
+    const today = new Date(); today.setHours(0,0,0,0);
+    const targetDate = new Date(normalizedDate);
+    if (targetDate < today) {
+      return NextResponse.json({ error: 'Cannot modify availability for past dates' }, { status: 400 });
+    }
+
+    const result = await withTransaction(async (transaction) => {
+      // Detect normalized tables
+      const tables = await transaction.query(
+        `SELECT TABLE_NAME FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN ('provider_availability','availability_time_slots')`
+      ) as any[];
+      const hasDays = tables.some((t:any)=>t.TABLE_NAME.toLowerCase()==='provider_availability');
+      const hasSlots = tables.some((t:any)=>t.TABLE_NAME.toLowerCase()==='availability_time_slots');
+      // If normalized tables exist, write to them; else write to JSON columns
+      if (hasDays && hasSlots) {
+        // Upsert day availability
+        await transaction.query(
+          `INSERT INTO provider_availability (provider_id, availability_date, is_available)
+           VALUES (?, ?, ?)
+           ON DUPLICATE KEY UPDATE is_available = VALUES(is_available), updated_at = NOW()`,
+          [providerId, normalizedDate, isAvailable ? 1 : 0]
+        );
+
+        // Replace slots for that date
+        await transaction.query(
+          `DELETE FROM availability_time_slots WHERE provider_id = ? AND availability_date = ?`,
+          [providerId, normalizedDate]
+        );
+        if (isAvailable && sortedSlots.length > 0) {
+          for (const slot of sortedSlots) {
+            await transaction.query(
+              `INSERT INTO availability_time_slots (provider_id, availability_date, start_time, end_time)
+               VALUES (?, ?, STR_TO_DATE(?, '%H:%i'), STR_TO_DATE(?, '%H:%i'))`,
+              [providerId, normalizedDate, slot.start.substring(0,5), slot.end.substring(0,5)]
+            );
+          }
+        }
+      } else {
+        // JSON columns path
+        const currentData = await transaction.query(
+          'SELECT availability_data, time_slots_data FROM service_providers WHERE provider_id = ?',
+          [providerId]
+        ) as any[];
+        let availabilityData: Record<string, boolean> = {};
+        let timeSlotsData: Record<string, any[]> = {};
+        try { availabilityData = currentData[0]?.availability_data ? JSON.parse(currentData[0].availability_data) : {}; } catch { availabilityData = {}; }
+        try { timeSlotsData = currentData[0]?.time_slots_data ? JSON.parse(currentData[0].time_slots_data) : {}; } catch { timeSlotsData = {}; }
+
+        availabilityData[normalizedDate] = isAvailable;
+        if (!isAvailable) {
+          delete timeSlotsData[normalizedDate];
+        } else {
+          timeSlotsData[normalizedDate] = sortedSlots.map((slot, index) => ({
+            id: slot.id || `${normalizedDate}-${index}`,
+            start: slot.start.substring(0, 5),
+            end: slot.end.substring(0, 5),
+            availableServices: Array.isArray(slot.availableServices) ? slot.availableServices.filter((id: number) => id !== 0) : []
+          }));
+        }
+        await transaction.query(
+          `UPDATE service_providers SET availability_data = ?, time_slots_data = ?, updated_at = NOW() WHERE provider_id = ?`,
+          [JSON.stringify(availabilityData), JSON.stringify(timeSlotsData), providerId]
+        );
+      }
+
+      return { success: true, slotsCount: sortedSlots.length };
+    });
+
+    // Trigger calendar refresh event
+    try {
+      const action = isAvailable && sortedSlots.length > 0 ? 'create' : isAvailable ? 'update' : 'delete';
+      triggerAvailabilityChange(providerId, normalizedDate, action);
+    } catch (eventError) {
+      console.warn('Failed to trigger calendar refresh event:', eventError);
+      // Don't fail the availability update if event triggering fails
+    }
+
+    const response = NextResponse.json({
+      success: true,
+      message: 'Availability updated successfully',
+      date: normalizedDate,
+      original_date: date,
+      slots_count: result.slotsCount
+    });
+    // Add cache busting headers
+    response.headers.set('Cache-Control', 'no-cache, no-store, must-revalidate');
+    response.headers.set('Pragma', 'no-cache');
+    response.headers.set('Expires', '0');
+    response.headers.set('Last-Modified', new Date().toUTCString());
+    return response;
+
+  } catch (error) {
+    console.error('Availability update error:', error);
+    const errorResponse = NextResponse.json({
+      error: 'Failed to update availability data',
+      details: error instanceof Error ? error.message : String(error)
+    }, { status: 500 });
+    // Add cache busting headers to error response
+    errorResponse.headers.set('Cache-Control', 'no-cache, no-store, must-revalidate');
+    errorResponse.headers.set('Pragma', 'no-cache');
+    errorResponse.headers.set('Expires', '0');
+    return errorResponse;
+  }
+}

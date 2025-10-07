@@ -1,0 +1,16 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "regions": ["sin1"],
+  "functions": {
+    "src/app/api/packages/route.ts": {
+      "maxDuration": 30
+    },
+    "src/app/api/packages/[id]/route.ts": {
+      "maxDuration": 30
+    },
+    "src/app/api/image/[...path]/route.ts": {
+      "maxDuration": 15
+    }
+  }
+}
+

@@ -1,0 +1,236 @@
+'use client';
+
+import React, { useState, useEffect, useCallback } from 'react';
+import Image from 'next/image';
+import { Dialog, Transition } from '@headlessui/react';
+import { Fragment } from 'react';
+import { XMarkIcon, DocumentTextIcon } from '@heroicons/react/24/outline';
+import { ArrowPathIcon } from '@heroicons/react/24/solid';
+
+interface SharedPDFViewerProps {
+  isOpen: boolean;
+  onClose: () => void;
+  documentUrl: string;
+  documentType: string;
+  documentId?: string; // Optional document ID for proxy endpoint
+}
+
+const SharedPDFViewer: React.FC<SharedPDFViewerProps> = ({
+  isOpen,
+  onClose,
+  documentUrl,
+  documentType,
+  documentId
+}) => {
+  const [isLoading, setIsLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [proxyUrl, setProxyUrl] = useState<string>('');
+
+  // Process document URL to create a proxy endpoint
+  const createProxyUrl = useCallback((url: string): string => {
+    if (!url) return '';
+
+    // If it's a data URL, return as-is to avoid extremely long proxied URLs causing URI_TOO_LONG
+    if (url.startsWith('data:')) {
+      return url;
+    }
+
+    // If it's already an API path, return as is
+    if (url.startsWith('/api/')) {
+      return url;
+    }
+
+    // If it's already a full Blob URL, return as is
+    if (url.startsWith('https://') && url.includes('.public.blob.vercel-storage.com')) {
+      return url;
+    }
+
+    // If it's an absolute URL, return as is
+    if (url.startsWith('http')) {
+      return url;
+    }
+
+    // Handle document paths from database (format: documents/{user_id}/{filename})
+    if (url.includes('documents/') || url.includes('business/') || url.includes('businesses/')) {
+      // Remove any leading slash
+      const cleanUrl = url.startsWith('/') ? url.substring(1) : url;
+      return `/api/image/${cleanUrl}`;
+    }
+
+    // Handle direct paths that already include uploads
+    if (url.includes('/uploads/')) {
+      const uploadPath = url.substring(url.indexOf('/uploads/') + '/uploads/'.length);
+      return `/api/image/${uploadPath}`;
+    }
+
+    // Handle relative paths (just filename or partial path)
+    if (!url.startsWith('/')) {
+      // Assume it's a document in the documents directory
+      return `/api/image/documents/${url}`;
+    }
+
+    // For other cases, use the document proxy endpoint if documentId is provided
+    if (documentId) {
+      return `/api/document-proxy/${documentId}`;
+    }
+
+    return url;
+  }, [documentId]);
+
+  useEffect(() => {
+    if (isOpen && documentUrl) {
+      setIsLoading(true);
+      setError('');
+      const processedUrl = createProxyUrl(documentUrl);
+      setProxyUrl(processedUrl);
+    }
+  }, [isOpen, documentUrl, documentId, createProxyUrl]);
+
+  const handleLoad = () => {
+    setIsLoading(false);
+  };
+
+  const handleError = (e: React.SyntheticEvent<any>) => {
+    setIsLoading(false);
+    setError('Failed to load document. Please check if the file exists.');
+    
+    console.error('Document loading error:', {
+      originalUrl: documentUrl,
+      proxyUrl,
+      element: e.currentTarget
+    });
+  };
+
+  const lowerUrl = (proxyUrl || '').toLowerCase();
+  const isDataUrl = lowerUrl.startsWith('data:');
+  const isDataImage = isDataUrl && lowerUrl.startsWith('data:image/');
+  const isDataPdf = isDataUrl && lowerUrl.startsWith('data:application/pdf');
+  const isImageFile = isDataImage || lowerUrl.match(/\.(jpeg|jpg|gif|png|webp)$/) !== null;
+  const isApiServed = lowerUrl.startsWith('/api/') || lowerUrl.includes('/api/image/');
+  const isPdfMimeHint = isDataPdf || lowerUrl.includes('mime=application%2Fpdf') || lowerUrl.includes('content-type=application%2Fpdf');
+  const isPdfFile = isDataPdf || lowerUrl.endsWith('.pdf') || (!isImageFile && (isApiServed || isPdfMimeHint));
+
+  return (
+    <Transition appear show={isOpen} as={Fragment}>
+      <Dialog as="div" className="relative z-50" onClose={onClose}>
+        <Transition.Child
+          as={Fragment}
+          enter="ease-out duration-300"
+          enterFrom="opacity-0"
+          enterTo="opacity-100"
+          leave="ease-in duration-200"
+          leaveFrom="opacity-100"
+          leaveTo="opacity-0"
+        >
+          <div className="fixed inset-0 bg-black bg-opacity-75" />
+        </Transition.Child>
+
+        <div className="fixed inset-0 overflow-y-auto">
+          <div className="flex min-h-full items-center justify-center p-4 text-center">
+            <Transition.Child
+              as={Fragment}
+              enter="ease-out duration-300"
+              enterFrom="opacity-0 scale-95"
+              enterTo="opacity-100 scale-100"
+              leave="ease-in duration-200"
+              leaveFrom="opacity-100 scale-100"
+              leaveTo="opacity-0 scale-95"
+            >
+              <Dialog.Panel className="w-full max-w-6xl transform overflow-hidden rounded-2xl bg-white text-left align-middle shadow-xl transition-all">
+                <div className="bg-[var(--primary-green)] text-white px-4 sm:px-6 py-3 sm:py-4 flex justify-between items-center">
+                  <Dialog.Title as="h3" className="text-lg sm:text-xl font-medium text-white">
+                    {documentType || 'Document'} Viewer
+                  </Dialog.Title>
+                  <button
+                    type="button"
+                    className="text-white hover:text-white/80 transition-colors duration-200 flex-shrink-0 ml-2"
+                    onClick={onClose}
+                  >
+                    <span className="sr-only">Close</span>
+                    <XMarkIcon className="w-5 h-5 sm:w-6 sm:h-6" aria-hidden="true" />
+                  </button>
+                </div>
+
+                <div className="p-6">
+                  <div className="relative bg-gray-100 rounded-lg overflow-hidden" style={{ minHeight: '70vh' }}>
+                    {isLoading && (
+                      <div className="absolute inset-0 flex items-center justify-center z-10">
+                        <ArrowPathIcon className="h-10 w-10 text-gray-400 animate-spin" />
+                      </div>
+                    )}
+
+                    {error && (
+                      <div className="absolute inset-0 flex items-center justify-center z-10">
+                        <div className="text-center p-4">
+                          <DocumentTextIcon className="h-12 w-12 text-gray-400 mx-auto mb-2" />
+                          <p className="text-red-500">{error}</p>
+                        </div>
+                      </div>
+                    )}
+
+                    {isPdfFile && !error ? (
+                      <iframe
+                        src={`${proxyUrl}#toolbar=1&navpanes=0&scrollbar=1&view=FitH`}
+                        className="w-full h-full"
+                        style={{ height: '70vh' }}
+                        onLoad={handleLoad}
+                        onError={handleError}
+                        title={documentType || 'Document'}
+                      />
+                    ) : isImageFile && !error ? (
+                      <Image
+                        src={proxyUrl}
+                        alt={documentType || 'Document'}
+                        width={800}
+                        height={600}
+                        className="w-full h-full object-contain"
+                        style={{ maxHeight: '70vh' }}
+                        onLoad={handleLoad}
+                        onError={handleError}
+                      />
+                    ) : !error ? (
+                      <div className="flex items-center justify-center h-60">
+                        <div className="text-center p-4">
+                          <DocumentTextIcon className="h-12 w-12 text-gray-400 mx-auto mb-2" />
+                          <p className="text-gray-500">This document type cannot be previewed</p>
+                        </div>
+                      </div>
+                    ) : null}
+                  </div>
+                </div>
+
+                {error && (
+                  <div className="mt-4 bg-red-50 p-3 rounded-md mx-6 mb-6">
+                    <div className="flex flex-col items-center">
+                      <p className="text-sm text-red-500 mb-2">{error}</p>
+                      <div className="text-xs text-gray-500 mb-3 max-w-full overflow-hidden text-center">
+                        <p>Original URL: {documentUrl || 'Unknown'}</p>
+                        <p>Proxy URL: {proxyUrl || 'Unknown'}</p>
+                      </div>
+                      <div className="flex space-x-3">
+                        <button
+                          onClick={() => window.open(proxyUrl, '_blank')}
+                          className="px-4 py-2 bg-blue-600 text-white rounded-md text-sm hover:bg-blue-700 transition-colors"
+                        >
+                          Open Document in New Tab
+                        </button>
+                        <button
+                          onClick={() => window.open(`/api/image/documents/${documentUrl.split('/').pop()}`, '_blank')}
+                          className="px-4 py-2 bg-green-600 text-white rounded-md text-sm hover:bg-green-700 transition-colors"
+                        >
+                          Try Alternative Path
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </Dialog.Panel>
+            </Transition.Child>
+          </div>
+        </div>
+      </Dialog>
+    </Transition>
+  );
+};
+
+export default SharedPDFViewer;
