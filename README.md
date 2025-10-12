@@ -267,48 +267,101 @@ The ERD below is a cleaned and corrected representation of the primary tables an
 ```mermaid
 erDiagram
     USERS {
-        int user_id PK
+        int id PK
         varchar email
         varchar password
         varchar first_name
         varchar last_name
-        varchar phone
-        text address
-        enum gender
+        varchar phone_number
         text profile_picture
         enum role
-        enum status
+        boolean is_verified
+        timestamp created_at
+        timestamp updated_at
     }
 
-    SERVICE_PROVIDERS {
-        int provider_id PK
+    ADMIN_USERS {
+        int id PK
         int user_id FK
-        varchar name
-        enum provider_type
-        varchar phone
-        text address
-        text description
-        enum application_status
-    }
-
-    SERVICE_PACKAGES {
-        int package_id PK
-        int provider_id FK
-        varchar name
-        text description
-        enum category
-        decimal price
-        enum pricing_mode
+        varchar position
+        varchar department
+        timestamp created_at
     }
 
     PETS {
-        int pet_id PK
+        int id PK
         int user_id FK
         varchar name
         varchar species
         varchar breed
-        enum gender
+        int age
         decimal weight
+        text medical_history
+        varchar photo
+        timestamp created_at
+        timestamp updated_at
+    }
+
+    SERVICES {
+        int id PK
+        varchar name
+        text description
+        decimal price
+        int duration
+        boolean is_active
+        timestamp created_at
+        timestamp updated_at
+    }
+
+    BOOKINGS {
+        int id PK
+        int user_id FK
+        int pet_id FK
+        int service_id FK
+        enum status
+        datetime booking_date
+        text notes
+        timestamp created_at
+        timestamp updated_at
+    }
+
+    PAYMENTS {
+        int id PK
+        int booking_id FK
+        decimal amount
+        enum status
+        varchar payment_method
+        varchar transaction_id
+        timestamp payment_date
+        timestamp created_at
+    }
+
+    REFUNDS {
+        int id PK
+        int payment_id FK
+        decimal amount
+        text reason
+        enum status
+        timestamp processed_at
+        timestamp created_at
+    }
+
+    REVIEWS {
+        int id PK
+        int booking_id FK
+        int rating
+        text comment
+        timestamp created_at
+        timestamp updated_at
+    }
+
+    SETTINGS {
+        int id PK
+        varchar key
+        text value
+        text description
+        timestamp updated_at
+    }
         text photo_path
     }
 
