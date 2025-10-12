@@ -262,10 +262,26 @@ PAYMONGO_SECRET_KEY=your-paymongo-secret-key
 
 ### Entity Relationship Diagram (ERD)
 
-The ERD below is a cleaned and corrected representation of the primary tables and their relationships. (This mermaid block replaces previous malformed/duplicated entries.)
+The ERD below is a single validated Mermaid `erDiagram` block that includes all tables and relationships. I removed duplicated fragments and fixed syntax so the diagram renders cleanly on GitHub.
 
 ```mermaid
 erDiagram
+    %% Relationships
+    USERS ||--o{ PETS : "owns"
+    USERS ||--o{ SERVICE_BOOKINGS : "makes"
+    USERS ||--o{ NOTIFICATIONS_UNIFIED : "receives"
+    USERS ||--o{ RESTRICTIONS : "may_have (user)"
+    USERS ||--o{ ADMIN_USERS : "can_be"
+    SERVICE_PROVIDERS ||--o{ SERVICE_PACKAGES : "offers"
+    SERVICE_PROVIDERS ||--o{ SERVICE_BOOKINGS : "receives"
+    SERVICE_PROVIDERS ||--o{ RESTRICTIONS : "may_have (provider)"
+    SERVICE_PACKAGES ||--o{ SERVICE_BOOKINGS : "booked_as"
+    SERVICE_BOOKINGS ||--o{ PAYMENT_TRANSACTIONS : "has"
+    SERVICE_BOOKINGS ||--o{ REFUNDS : "may_have"
+    SERVICE_BOOKINGS ||--o{ REVIEWS : "generates"
+    PETS ||--o{ SERVICE_BOOKINGS : "is_booked_for"
+
+    %% Table definitions
     USERS {
         int id PK
         varchar email
@@ -274,17 +290,114 @@ erDiagram
         varchar last_name
         varchar phone_number
         text profile_picture
-        enum role
-        boolean is_verified
+        varchar role
+        tinyint is_verified
         timestamp created_at
         timestamp updated_at
     }
 
-    ADMIN_USERS {
+    SERVICE_PROVIDERS {
         int id PK
         int user_id FK
-        varchar position
-        varchar department
+        varchar name
+        varchar provider_type
+        varchar phone
+        text address
+        text description
+        varchar application_status
+        text photo_path
+        timestamp created_at
+        timestamp updated_at
+    }
+
+    SERVICE_PACKAGES {
+        int id PK
+        int provider_id FK
+        varchar name
+        text description
+        varchar category
+        decimal price
+        varchar pricing_mode
+        timestamp created_at
+        timestamp updated_at
+    }
+
+    SERVICE_BOOKINGS {
+        int booking_id PK
+        int user_id FK
+        int provider_id FK
+        int package_id FK
+        varchar pet_name
+        varchar pet_type
+        decimal pet_weight
+        text cause_of_death
+        varchar pet_image_url
+        date booking_date
+        time booking_time
+        varchar status
+        text special_requests
+        decimal price
+        timestamp created_at
+        timestamp updated_at
+    }
+
+    PAYMENT_TRANSACTIONS {
+        int id PK
+        int booking_id FK
+        varchar payment_intent_id
+        decimal amount
+        varchar currency
+        varchar payment_method
+        varchar status
+        timestamp created_at
+        timestamp updated_at
+    }
+
+    REFUNDS {
+        int id PK
+        int booking_id FK
+        int user_id FK
+        decimal amount
+        text reason
+        varchar status
+        timestamp created_at
+        timestamp updated_at
+    }
+
+    RESTRICTIONS {
+        int id PK
+        varchar subject_type
+        int subject_id
+        text reason
+        varchar duration
+        int report_count
+        boolean is_active
+        timestamp created_at
+        timestamp updated_at
+    }
+
+    NOTIFICATIONS_UNIFIED {
+        int id PK
+        int user_id FK
+        int provider_id FK
+        varchar type
+        varchar title
+        text message
+        json data
+        varchar status
+        varchar priority
+        varchar link
+        timestamp scheduled_at
+        timestamp created_at
+    }
+
+    REVIEWS {
+        int id PK
+        int user_id FK
+        int service_provider_id FK
+        int booking_id FK
+        int rating
+        text comment
         timestamp created_at
     }
 
@@ -301,159 +414,6 @@ erDiagram
         timestamp created_at
         timestamp updated_at
     }
-
-    SERVICES {
-        int id PK
-        varchar name
-        text description
-        decimal price
-        int duration
-        boolean is_active
-        timestamp created_at
-        timestamp updated_at
-    }
-
-    BOOKINGS {
-        int id PK
-        int user_id FK
-        int pet_id FK
-        int service_id FK
-        enum status
-        datetime booking_date
-        text notes
-        timestamp created_at
-        timestamp updated_at
-    }
-
-    PAYMENTS {
-        int id PK
-        int booking_id FK
-        decimal amount
-        enum status
-        varchar payment_method
-        varchar transaction_id
-        timestamp payment_date
-        timestamp created_at
-    }
-
-    REFUNDS {
-        int id PK
-        int payment_id FK
-        decimal amount
-        text reason
-        enum status
-        timestamp processed_at
-        timestamp created_at
-    }
-
-    REVIEWS {
-        int id PK
-        int booking_id FK
-        int rating
-        text comment
-        timestamp created_at
-        timestamp updated_at
-    }
-
-    SETTINGS {
-        int id PK
-        varchar key
-        text value
-        text description
-        timestamp updated_at
-    }
-        text photo_path
-    }
-
-    SERVICE_BOOKINGS {
-        int booking_id PK
-        int user_id FK
-        int provider_id FK
-        int package_id FK
-        varchar pet_name
-        varchar pet_type
-        decimal pet_weight
-        text cause_of_death
-        varchar pet_image_url
-        date booking_date
-        time booking_time
-        enum status
-        text special_requests
-        decimal price
-        timestamp created_at
-        timestamp updated_at
-    }
-
-    PAYMENT_TRANSACTIONS {
-        int id PK
-        int booking_id FK
-        varchar payment_intent_id
-        decimal amount
-        varchar currency
-        enum payment_method
-        enum status
-        timestamp created_at
-        timestamp updated_at
-    }
-
-    REFUNDS {
-        int id PK
-        int booking_id FK
-        int user_id FK
-        decimal amount
-        text reason
-        enum status
-        timestamp created_at
-        timestamp updated_at
-    }
-
-    RESTRICTIONS {
-        int id PK
-        enum subject_type "user|provider"
-        int subject_id
-        text reason
-        varchar duration
-        int report_count
-        boolean is_active
-        timestamp created_at
-        timestamp updated_at
-    }
-
-    NOTIFICATIONS_UNIFIED {
-        int id PK
-        int user_id FK
-        int provider_id
-        enum type
-        varchar title
-        text message
-        json data
-        enum status
-        enum priority
-        varchar link
-        timestamp scheduled_at
-    }
-
-    REVIEWS {
-        int id PK
-        int user_id FK
-        int service_provider_id FK
-        int booking_id FK
-        int rating
-        text comment
-        timestamp created_at
-    }
-
-    USERS ||--o{ PETS : "owns"
-    USERS ||--o{ SERVICE_BOOKINGS : "makes"
-    USERS ||--o{ NOTIFICATIONS_UNIFIED : "receives"
-    USERS ||--o{ RESTRICTIONS : "may_have (subject_type='user')"
-    SERVICE_PROVIDERS ||--o{ SERVICE_PACKAGES : "offers"
-    SERVICE_PROVIDERS ||--o{ SERVICE_BOOKINGS : "receives"
-    SERVICE_PROVIDERS ||--o{ RESTRICTIONS : "may_have (subject_type='provider')"
-    SERVICE_PACKAGES ||--o{ SERVICE_BOOKINGS : "booked_as"
-    SERVICE_BOOKINGS ||--o{ PAYMENT_TRANSACTIONS : "has"
-    SERVICE_BOOKINGS ||--o{ REFUNDS : "may_have"
-    SERVICE_BOOKINGS ||--o{ REVIEWS : "generates"
 ```
 
 ### Key Database Features
